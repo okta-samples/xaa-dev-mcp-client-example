@@ -3,12 +3,12 @@
  * MCP Client CLI — Cross-App Access (XAA) Sample
  *
  * Demonstrates how an AI agent authenticates a user once via OIDC, then uses
- * the MCP SDK's withCrossAppAccess() middleware to connect to multiple MCP
+ * the MCP SDK's CrossAppAccessProvider to connect to multiple MCP
  * servers — each with its own resource-specific access token.
  *
  * Flow:
  *   1. OIDC login (PKCE) → ID Token
- *   2. For each MCP server: withCrossAppAccess() exchanges the ID Token for
+ *   2. For each MCP server: CrossAppAccessProvider exchanges the ID Token for
  *      a resource-specific access token (Token Exchange + JWT Bearer grant)
  *   3. Claude AI chat loop routes tool calls to the correct server
  */
@@ -20,11 +20,11 @@
 import { setMaxListeners } from 'node:events';
 import readline from 'node:readline';
 import Anthropic from '@anthropic-ai/sdk';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {
-  applyMiddlewares,
-  withCrossAppAccess,
+  Client,
+  CrossAppAccessProvider,
+  StreamableHTTPClientTransport,
+  discoverAndRequestJwtAuthGrant,
 } from '@modelcontextprotocol/client';
 import * as oidc from 'openid-client';
 import express from 'express';
@@ -46,6 +46,16 @@ interface ServerConfig {
   authServerUrl: string;
   audience: string;
   scopes: string[];
+  /**
+   * Credentials used to authenticate the JWT Bearer Grant at the MCP
+   * authorization server. These are the resource-scoped credentials issued
+   * alongside the connection (the XAA Playground names them
+   * `<idp-client-id>-at-<resource>`), not the IDP credentials used to obtain
+   * the ID-JAG. Using the IDP client here fails with `invalid_grant`, because
+   * the JWT's `azp` will not match the authenticating client.
+   */
+  clientId: string;
+  clientSecret: string;
 }
 
 interface ResourceInfo {
@@ -57,27 +67,45 @@ interface ResourceInfo {
 
 // --- Environment ---
 
-const servers: ServerConfig[] = [
-  {
-    name: process.env.MCP_SERVER_1_NAME || 'QRTY MCP Server',
-    url: process.env.MCP_SERVER_1_URL || 'https://mcp.qrty.page',
-    authServerUrl: process.env.MCP_SERVER_1_AUTH_URL || 'https://auth.resource.xaa.dev',
-    audience: process.env.MCP_SERVER_1_AUDIENCE || 'https://mcp.qrty.page/mcp',
-    scopes: (process.env.MCP_SERVER_1_SCOPES || 'mcp.access').split(','),
-  },
-  {
-    name: process.env.MCP_SERVER_2_NAME || 'Todo0 MCP Server',
-    url: process.env.MCP_SERVER_2_URL || 'https://mcp.xaa.dev',
-    authServerUrl: process.env.MCP_SERVER_2_AUTH_URL || 'https://auth.resource.xaa.dev',
-    audience: process.env.MCP_SERVER_2_AUDIENCE || 'https://mcp.xaa.dev/mcp',
-    scopes: (process.env.MCP_SERVER_2_SCOPES || 'todos.read,mcp.access').split(','),
-  },
-];
+// Read MCP_SERVER_<n>_* variables starting at 1, stopping at the first number
+// left unset. Each server needs its own Resource Connection in the XAA app
+// registration, so the sample runs against however many you actually have.
+function loadServers(): ServerConfig[] {
+  const loaded: ServerConfig[] = [];
+
+  for (let i = 1; ; i++) {
+    const url = process.env[`MCP_SERVER_${i}_URL`];
+    if (!url) break;
+
+    loaded.push({
+      name: process.env[`MCP_SERVER_${i}_NAME`] || `MCP Server ${i}`,
+      url,
+      authServerUrl: process.env[`MCP_SERVER_${i}_AUTH_URL`] || 'https://auth.resource.xaa.dev',
+      audience: process.env[`MCP_SERVER_${i}_AUDIENCE`] || `${url}/mcp`,
+      scopes: (process.env[`MCP_SERVER_${i}_SCOPES`] || 'mcp.access')
+        .split(',')
+        .map((scope) => scope.trim())
+        .filter(Boolean),
+      // Falls back to the IDP credentials, which only works if the authorization
+      // server accepts the same client for both steps. Read from process.env
+      // directly: CLIENT_ID is declared below this function.
+      clientId: process.env[`MCP_SERVER_${i}_CLIENT_ID`] || process.env.CLIENT_ID || '',
+      clientSecret:
+        process.env[`MCP_SERVER_${i}_CLIENT_SECRET`] || process.env.CLIENT_SECRET || '',
+    });
+  }
+
+  return loaded;
+}
+
+const servers: ServerConfig[] = loadServers();
 
 const IDP_URL = process.env.IDP_URL || 'https://idp.xaa.dev';
 const CLIENT_ID = process.env.CLIENT_ID || '';
 const CLIENT_SECRET = process.env.CLIENT_SECRET || '';
-const CALLBACK_PORT = parseInt(process.env.CALLBACK_PORT || '3333', 10);
+const CALLBACK_PORT = parseInt(process.env.CALLBACK_PORT || '3000', 10);
+// Override when a model is retired or you want a cheaper one, without editing source.
+const ANTHROPIC_MODEL = process.env.ANTHROPIC_MODEL || 'claude-opus-5';
 const REDIRECT_URI = `http://localhost:${CALLBACK_PORT}/callback`;
 
 // =============================================================================
@@ -166,25 +194,44 @@ async function connectWithXAA(
   const spinner = ora(`Connecting to ${chalk.bold(serverConfig.name)} using Enterprise Managed Auth Flow...`).start();
 
   // This is the key XAA integration point:
-  // The middleware handles Token Exchange (ID Token → ID-JAG) at the IDP,
+  // The provider handles Token Exchange (ID Token → ID-JAG) at the IDP,
   // then JWT Bearer grant at the MCP authorization server → access token.
-  const xaaMiddleware = withCrossAppAccess({
-    idpUrl: IDP_URL,
-    idToken,
-    idpClientId: CLIENT_ID,
-    idpClientSecret: CLIENT_SECRET,
-    mcpAuthorisationServerUrl: serverConfig.authServerUrl,
-    mcpResourceUrl: serverConfig.audience,
-    mcpClientId: CLIENT_ID,
-    mcpClientSecret: CLIENT_SECRET,
-    scope: serverConfig.scopes,
+  const authProvider = new CrossAppAccessProvider({
+    assertion: async (ctx) => {
+      const { jwtAuthGrant } = await discoverAndRequestJwtAuthGrant({
+        idpUrl: IDP_URL,
+        idToken,
+        clientId: CLIENT_ID,
+        clientSecret: CLIENT_SECRET,
+        // `ctx` also carries these, discovered via RFC 9728 protected resource
+        // metadata. This sample keeps using its configured values so behaviour
+        // matches the previous middleware exactly.
+        audience: serverConfig.authServerUrl,
+        resource: serverConfig.audience,
+        scope: serverConfig.scopes.join(' '),
+        fetchFn: ctx.fetchFn,
+      });
+      return jwtAuthGrant;
+    },
+    // Step 3 authenticates as the resource-scoped client, not the IDP client
+    // that minted the grant above.
+    clientId: serverConfig.clientId,
+    clientSecret: serverConfig.clientSecret,
   });
 
-  const enhancedFetch = applyMiddlewares(xaaMiddleware)(fetch);
+  // CrossAppAccessProvider takes no `scope` option. fetchToken() resolves the
+  // scope for the JWT Bearer Grant as `scope ?? provider.clientMetadata.scope`,
+  // where the first comes from the server's RFC 9728 metadata. MCP servers that
+  // publish no `scopes_supported` (the XAA Playground does not) therefore leave
+  // it undefined, the grant request omits `scope`, and the authorization server
+  // issues a token carrying no scopes — `initialize` succeeds while every
+  // resource read fails with 401. Supplying it here keeps the scopes we
+  // requested for the ID-JAG on the access token too.
+  authProvider.clientMetadata.scope = serverConfig.scopes.join(' ');
 
   const transport = new StreamableHTTPClientTransport(
     new URL(`${serverConfig.url}/mcp`),
-    { fetch: enhancedFetch }
+    { authProvider }
   );
 
   const mcpClient = new Client(
@@ -349,7 +396,7 @@ Tool descriptions show which server they belong to in [brackets]. Use the approp
 
     try {
       let response = await anthropic.messages.create({
-        model: 'claude-sonnet-4-20250514',
+        model: ANTHROPIC_MODEL,
         max_tokens: 4096,
         system: systemPrompt,
         tools,
@@ -391,7 +438,7 @@ Tool descriptions show which server they belong to in [brackets]. Use the approp
 
         spinner.text = 'Processing results...';
         response = await anthropic.messages.create({
-          model: 'claude-sonnet-4-20250514',
+          model: ANTHROPIC_MODEL,
           max_tokens: 4096,
           system: systemPrompt,
           tools,
@@ -426,6 +473,13 @@ Tool descriptions show which server they belong to in [brackets]. Use the approp
 
 async function main() {
   console.log(chalk.bold.magenta('\n  MCP Client CLI — Cross-App Access (XAA) Sample\n'));
+
+  if (servers.length === 0) {
+    console.error(
+      chalk.red('  No MCP servers configured. Set MCP_SERVER_1_URL in .env (see .env.sample).\n')
+    );
+    process.exit(1);
+  }
 
   console.log(chalk.gray(`  Configured ${servers.length} MCP server(s):`));
   for (const s of servers) {
