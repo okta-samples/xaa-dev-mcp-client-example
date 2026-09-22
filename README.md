@@ -1,6 +1,6 @@
 # Okta XAA MCP Client Example
 
-This example shows how to use the [MCP SDK][] and [Cross-App Access (XAA)][] to authenticate a user once via OIDC, then connect to multiple MCP servers — each with its own resource-specific access token. The authentication is achieved through the [Authorization Code Flow with PKCE](https://auth0.com/docs/flows/authorization-code-flow-with-proof-key-for-code-exchange-pkce), where the user is redirected to the [XAA Playground](https://xaa.dev/idp) IDP login page. After the user authenticates, the SDK's `withCrossAppAccess()` middleware handles Token Exchange and JWT Bearer grants to obtain access tokens for each MCP server.
+This example shows how to use the [MCP SDK][] and [Cross-App Access (XAA)][] to authenticate a user once via OIDC, then connect to multiple MCP servers — each with its own resource-specific access token. The authentication is achieved through the [Authorization Code Flow with PKCE](https://auth0.com/docs/flows/authorization-code-flow-with-proof-key-for-code-exchange-pkce), where the user is redirected to the [XAA Playground](https://xaa.dev/idp) IDP login page. After the user authenticates, the SDK's `CrossAppAccessProvider` handles Token Exchange and JWT Bearer grants to obtain access tokens for each MCP server.
 
 This code sample demonstrates:
 * Authenticating with the [XAA Playground][] IDP using OIDC + PKCE
@@ -21,8 +21,8 @@ Before running this sample, you will need the following:
 ## Get the Code
 
 ```bash
-git clone https://github.com/okta-samples/mcp-client-cli.git
-cd mcp-client-cli
+git clone https://github.com/okta-samples/okta-xaa-dev-mcp-client-example.git
+cd okta-xaa-dev-mcp-client-example
 ```
 
 Copy `.env.sample` to `.env` and update it with the values from your application's configuration:
@@ -74,25 +74,34 @@ Type `quit` to exit.
 
 ## How XAA Works
 
-The key integration point is the `withCrossAppAccess()` middleware from the MCP SDK:
+The key integration point is the `CrossAppAccessProvider` from the MCP SDK:
 
 ```typescript
-const xaaMiddleware = withCrossAppAccess({
-  idpUrl: IDP_URL,
-  idToken,
-  idpClientId: CLIENT_ID,
-  idpClientSecret: CLIENT_SECRET,
-  mcpAuthorisationServerUrl: serverConfig.authServerUrl,
-  mcpResourceUrl: serverConfig.audience,
-  mcpClientId: CLIENT_ID,
-  mcpClientSecret: CLIENT_SECRET,
-  scope: serverConfig.scopes,
+const authProvider = new CrossAppAccessProvider({
+  assertion: async (ctx) => {
+    const { jwtAuthGrant } = await discoverAndRequestJwtAuthGrant({
+      idpUrl: IDP_URL,
+      idToken,
+      clientId: CLIENT_ID,
+      clientSecret: CLIENT_SECRET,
+      audience: serverConfig.authServerUrl,
+      resource: serverConfig.audience,
+      scope: serverConfig.scopes.join(' '),
+      fetchFn: ctx.fetchFn,
+    });
+    return jwtAuthGrant;
+  },
+  clientId: CLIENT_ID,
+  clientSecret: CLIENT_SECRET,
 });
 
-const enhancedFetch = applyMiddlewares(xaaMiddleware)(fetch);
+const transport = new StreamableHTTPClientTransport(
+  new URL(`${serverConfig.url}/mcp`),
+  { authProvider }
+);
 ```
 
-This middleware automatically handles:
+This provider automatically handles:
 1. **Token Exchange** at the IDP — exchanges the ID Token for an ID-JAG (Identity JWT Authorization Grant)
 2. **JWT Bearer Grant** at the MCP Authorization Server — exchanges the ID-JAG for a resource-specific access token
 

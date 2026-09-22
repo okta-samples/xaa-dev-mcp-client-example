@@ -3,12 +3,12 @@
  * MCP Client CLI — Cross-App Access (XAA) Sample
  *
  * Demonstrates how an AI agent authenticates a user once via OIDC, then uses
- * the MCP SDK's withCrossAppAccess() middleware to connect to multiple MCP
+ * the MCP SDK's CrossAppAccessProvider to connect to multiple MCP
  * servers — each with its own resource-specific access token.
  *
  * Flow:
  *   1. OIDC login (PKCE) → ID Token
- *   2. For each MCP server: withCrossAppAccess() exchanges the ID Token for
+ *   2. For each MCP server: CrossAppAccessProvider exchanges the ID Token for
  *      a resource-specific access token (Token Exchange + JWT Bearer grant)
  *   3. Claude AI chat loop routes tool calls to the correct server
  */
@@ -20,11 +20,11 @@
 import { setMaxListeners } from 'node:events';
 import readline from 'node:readline';
 import Anthropic from '@anthropic-ai/sdk';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import {
-  applyMiddlewares,
-  withCrossAppAccess,
+  Client,
+  CrossAppAccessProvider,
+  StreamableHTTPClientTransport,
+  discoverAndRequestJwtAuthGrant,
 } from '@modelcontextprotocol/client';
 import * as oidc from 'openid-client';
 import express from 'express';
@@ -166,25 +166,32 @@ async function connectWithXAA(
   const spinner = ora(`Connecting to ${chalk.bold(serverConfig.name)} using Enterprise Managed Auth Flow...`).start();
 
   // This is the key XAA integration point:
-  // The middleware handles Token Exchange (ID Token → ID-JAG) at the IDP,
+  // The provider handles Token Exchange (ID Token → ID-JAG) at the IDP,
   // then JWT Bearer grant at the MCP authorization server → access token.
-  const xaaMiddleware = withCrossAppAccess({
-    idpUrl: IDP_URL,
-    idToken,
-    idpClientId: CLIENT_ID,
-    idpClientSecret: CLIENT_SECRET,
-    mcpAuthorisationServerUrl: serverConfig.authServerUrl,
-    mcpResourceUrl: serverConfig.audience,
-    mcpClientId: CLIENT_ID,
-    mcpClientSecret: CLIENT_SECRET,
-    scope: serverConfig.scopes,
+  const authProvider = new CrossAppAccessProvider({
+    assertion: async (ctx) => {
+      const { jwtAuthGrant } = await discoverAndRequestJwtAuthGrant({
+        idpUrl: IDP_URL,
+        idToken,
+        clientId: CLIENT_ID,
+        clientSecret: CLIENT_SECRET,
+        // `ctx` also carries these, discovered via RFC 9728 protected resource
+        // metadata. This sample keeps using its configured values so behaviour
+        // matches the previous middleware exactly.
+        audience: serverConfig.authServerUrl,
+        resource: serverConfig.audience,
+        scope: serverConfig.scopes.join(' '),
+        fetchFn: ctx.fetchFn,
+      });
+      return jwtAuthGrant;
+    },
+    clientId: CLIENT_ID,
+    clientSecret: CLIENT_SECRET,
   });
-
-  const enhancedFetch = applyMiddlewares(xaaMiddleware)(fetch);
 
   const transport = new StreamableHTTPClientTransport(
     new URL(`${serverConfig.url}/mcp`),
-    { fetch: enhancedFetch }
+    { authProvider }
   );
 
   const mcpClient = new Client(
