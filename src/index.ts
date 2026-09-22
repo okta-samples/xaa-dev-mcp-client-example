@@ -57,27 +57,37 @@ interface ResourceInfo {
 
 // --- Environment ---
 
-const servers: ServerConfig[] = [
-  {
-    name: process.env.MCP_SERVER_1_NAME || 'QRTY MCP Server',
-    url: process.env.MCP_SERVER_1_URL || 'https://mcp.qrty.page',
-    authServerUrl: process.env.MCP_SERVER_1_AUTH_URL || 'https://auth.resource.xaa.dev',
-    audience: process.env.MCP_SERVER_1_AUDIENCE || 'https://mcp.qrty.page/mcp',
-    scopes: (process.env.MCP_SERVER_1_SCOPES || 'mcp.access').split(','),
-  },
-  {
-    name: process.env.MCP_SERVER_2_NAME || 'Todo0 MCP Server',
-    url: process.env.MCP_SERVER_2_URL || 'https://mcp.xaa.dev',
-    authServerUrl: process.env.MCP_SERVER_2_AUTH_URL || 'https://auth.resource.xaa.dev',
-    audience: process.env.MCP_SERVER_2_AUDIENCE || 'https://mcp.xaa.dev/mcp',
-    scopes: (process.env.MCP_SERVER_2_SCOPES || 'todos.read,mcp.access').split(','),
-  },
-];
+// Read MCP_SERVER_<n>_* variables starting at 1, stopping at the first number
+// left unset. Each server needs its own Resource Connection in the XAA app
+// registration, so the sample runs against however many you actually have.
+function loadServers(): ServerConfig[] {
+  const loaded: ServerConfig[] = [];
+
+  for (let i = 1; ; i++) {
+    const url = process.env[`MCP_SERVER_${i}_URL`];
+    if (!url) break;
+
+    loaded.push({
+      name: process.env[`MCP_SERVER_${i}_NAME`] || `MCP Server ${i}`,
+      url,
+      authServerUrl: process.env[`MCP_SERVER_${i}_AUTH_URL`] || 'https://auth.resource.xaa.dev',
+      audience: process.env[`MCP_SERVER_${i}_AUDIENCE`] || `${url}/mcp`,
+      scopes: (process.env[`MCP_SERVER_${i}_SCOPES`] || 'mcp.access')
+        .split(',')
+        .map((scope) => scope.trim())
+        .filter(Boolean),
+    });
+  }
+
+  return loaded;
+}
+
+const servers: ServerConfig[] = loadServers();
 
 const IDP_URL = process.env.IDP_URL || 'https://idp.xaa.dev';
 const CLIENT_ID = process.env.CLIENT_ID || '';
 const CLIENT_SECRET = process.env.CLIENT_SECRET || '';
-const CALLBACK_PORT = parseInt(process.env.CALLBACK_PORT || '3333', 10);
+const CALLBACK_PORT = parseInt(process.env.CALLBACK_PORT || '3000', 10);
 const REDIRECT_URI = `http://localhost:${CALLBACK_PORT}/callback`;
 
 // =============================================================================
@@ -433,6 +443,13 @@ Tool descriptions show which server they belong to in [brackets]. Use the approp
 
 async function main() {
   console.log(chalk.bold.magenta('\n  MCP Client CLI — Cross-App Access (XAA) Sample\n'));
+
+  if (servers.length === 0) {
+    console.error(
+      chalk.red('  No MCP servers configured. Set MCP_SERVER_1_URL in .env (see .env.sample).\n')
+    );
+    process.exit(1);
+  }
 
   console.log(chalk.gray(`  Configured ${servers.length} MCP server(s):`));
   for (const s of servers) {
