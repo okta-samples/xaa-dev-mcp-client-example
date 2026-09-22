@@ -35,6 +35,7 @@ cp .env.sample .env
 IDP_URL=https://idp.xaa.dev
 CLIENT_ID=your_client_id
 CLIENT_SECRET=your_client_secret
+CALLBACK_PORT=3000
 ANTHROPIC_API_KEY=sk-ant-api03-your-key-here
 ```
 
@@ -42,7 +43,25 @@ ANTHROPIC_API_KEY=sk-ant-api03-your-key-here
 
 Register at the [XAA Playground](https://xaa.dev) to obtain your client credentials. The playground provides:
 - **Client ID** and **Client Secret** for authenticating with the IDP
-- Pre-configured MCP servers (QRTY MCP Server and Todo0 MCP Server) ready for Cross-App Access
+- Pre-configured resources you can connect your app to, listed in the **Add Resource** picker
+- **Redirect URIs** the IDP will accept for the login callback
+
+Two values in your app registration have to line up with this sample, and both fail at runtime if they
+don't:
+
+**Redirect URI.** The sample sends `http://localhost:${CALLBACK_PORT}/callback`. The XAA Playground
+registers `http://localhost:3000/callback` when you create an app, which is why `.env.sample` ships
+`CALLBACK_PORT=3000`. If the two disagree, login fails at the IDP with `invalid_redirect_uri`. The match
+is exact — `127.0.0.1` instead of `localhost`, or a trailing slash, will not work.
+
+**Resource Connections.** Each MCP server in your `.env` needs a matching Resource Connection, selected
+from the **Add Resource** picker while you register the app. Connections cannot be added afterwards from
+the Edit form, so pick everything you need up front. Connecting to a server with no matching connection
+fails with `invalid_target - Client does not have a connection to audience: ...`.
+
+The sample reads `MCP_SERVER_1_*`, `MCP_SERVER_2_*` and so on, stopping at the first number you leave
+unset, so it runs against however many resources your app is connected to. `.env.sample` is configured
+for the single MCP server the playground offers today; add more as they become available.
 
 ## Run the Example
 
@@ -66,9 +85,10 @@ The CLI will:
 4. Start an interactive chat session with Claude AI
 
 You can ask Claude to use tools from any connected server. For example:
-- "What tools do you have?" — lists tools from all servers
+- "What tools do you have?" — lists tools from every connected server
 - "Show my todos" — routes to the Todo0 MCP Server
-- "Create a QR code for https://example.com" — routes to the QRTY MCP Server
+
+With more than one server configured, Claude routes each tool call to whichever server owns that tool.
 
 Type `quit` to exit.
 
