@@ -21,8 +21,8 @@ Before running this sample, you will need the following:
 ## Get the Code
 
 ```bash
-git clone https://github.com/okta-samples/mcp-client-cli.git
-cd mcp-client-cli
+git clone https://github.com/okta-samples/okta-xaa-dev-mcp-client-example.git
+cd okta-xaa-dev-mcp-client-example
 ```
 
 Copy `.env.sample` to `.env` and update it with the values from your application's configuration:
