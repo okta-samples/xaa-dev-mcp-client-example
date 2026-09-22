@@ -63,6 +63,36 @@ The sample reads `MCP_SERVER_1_*`, `MCP_SERVER_2_*` and so on, stopping at the f
 unset, so it runs against however many resources your app is connected to. `.env.sample` is configured
 for the single MCP server the playground offers today; add more as they become available.
 
+**Resource client credentials.** Each connection also gets its own client credentials, distinct from the
+IDP ones. The XAA flow uses them in different places: the IDP `CLIENT_ID`/`CLIENT_SECRET` obtain the
+ID-JAG (step 2), while the resource-scoped pair authenticates the JWT Bearer Grant that redeems it
+(step 3). Find them under **Resource Client Credentials** in your app's Integration Guide and set them
+per server:
+
+```text
+MCP_SERVER_1_CLIENT_ID=your_client_id-at-todo0-mcp
+MCP_SERVER_1_CLIENT_SECRET=your_resource_client_secret
+```
+
+Take care to use the credentials belonging to the **MCP server** you configured. An app connected to both
+a REST resource and its MCP server gets a separate pair for each, and they look almost identical — for
+example `...-at-todo0` for the REST API versus `...-at-todo0-mcp` for the MCP server. Using the wrong one
+fails exactly like using the IDP credentials.
+
+If you leave these unset they fall back to the IDP credentials, and step 3 fails with
+`invalid_grant - The authorized party (client_id) in this JWT does not match the client authentication of
+this request`.
+
+**Scopes.** `MCP_SERVER_<n>_SCOPES` has to reach the access token as well as the ID-JAG, and the SDK will
+not do that on its own. `CrossAppAccessProvider` takes no `scope` option: the SDK resolves the scope for
+the JWT Bearer Grant as the server's RFC 9728 `scopes_supported` falling back to
+`provider.clientMetadata.scope`. MCP servers that publish no `scopes_supported` — the XAA Playground is
+one — leave both undefined, so the grant request omits `scope` and the authorization server issues a
+token with no scopes at all. That failure is quiet and easy to misread: `initialize` succeeds, the client
+connects, and only resource reads fail, with `Unauthorized - Invalid or expired token` even though the
+token is perfectly valid and unexpired. This sample therefore sets `clientMetadata.scope` explicitly (see
+`connectWithXAA` in `src/index.ts`).
+
 ## Run the Example
 
 Install dependencies:

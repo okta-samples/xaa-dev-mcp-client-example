@@ -46,6 +46,16 @@ interface ServerConfig {
   authServerUrl: string;
   audience: string;
   scopes: string[];
+  /**
+   * Credentials used to authenticate the JWT Bearer Grant at the MCP
+   * authorization server. These are the resource-scoped credentials issued
+   * alongside the connection (the XAA Playground names them
+   * `<idp-client-id>-at-<resource>`), not the IDP credentials used to obtain
+   * the ID-JAG. Using the IDP client here fails with `invalid_grant`, because
+   * the JWT's `azp` will not match the authenticating client.
+   */
+  clientId: string;
+  clientSecret: string;
 }
 
 interface ResourceInfo {
@@ -76,6 +86,12 @@ function loadServers(): ServerConfig[] {
         .split(',')
         .map((scope) => scope.trim())
         .filter(Boolean),
+      // Falls back to the IDP credentials, which only works if the authorization
+      // server accepts the same client for both steps. Read from process.env
+      // directly: CLIENT_ID is declared below this function.
+      clientId: process.env[`MCP_SERVER_${i}_CLIENT_ID`] || process.env.CLIENT_ID || '',
+      clientSecret:
+        process.env[`MCP_SERVER_${i}_CLIENT_SECRET`] || process.env.CLIENT_SECRET || '',
     });
   }
 
@@ -88,6 +104,8 @@ const IDP_URL = process.env.IDP_URL || 'https://idp.xaa.dev';
 const CLIENT_ID = process.env.CLIENT_ID || '';
 const CLIENT_SECRET = process.env.CLIENT_SECRET || '';
 const CALLBACK_PORT = parseInt(process.env.CALLBACK_PORT || '3000', 10);
+// Override when a model is retired or you want a cheaper one, without editing source.
+const ANTHROPIC_MODEL = process.env.ANTHROPIC_MODEL || 'claude-opus-5';
 const REDIRECT_URI = `http://localhost:${CALLBACK_PORT}/callback`;
 
 // =============================================================================
@@ -195,9 +213,21 @@ async function connectWithXAA(
       });
       return jwtAuthGrant;
     },
-    clientId: CLIENT_ID,
-    clientSecret: CLIENT_SECRET,
+    // Step 3 authenticates as the resource-scoped client, not the IDP client
+    // that minted the grant above.
+    clientId: serverConfig.clientId,
+    clientSecret: serverConfig.clientSecret,
   });
+
+  // CrossAppAccessProvider takes no `scope` option. fetchToken() resolves the
+  // scope for the JWT Bearer Grant as `scope ?? provider.clientMetadata.scope`,
+  // where the first comes from the server's RFC 9728 metadata. MCP servers that
+  // publish no `scopes_supported` (the XAA Playground does not) therefore leave
+  // it undefined, the grant request omits `scope`, and the authorization server
+  // issues a token carrying no scopes — `initialize` succeeds while every
+  // resource read fails with 401. Supplying it here keeps the scopes we
+  // requested for the ID-JAG on the access token too.
+  authProvider.clientMetadata.scope = serverConfig.scopes.join(' ');
 
   const transport = new StreamableHTTPClientTransport(
     new URL(`${serverConfig.url}/mcp`),
@@ -366,7 +396,7 @@ Tool descriptions show which server they belong to in [brackets]. Use the approp
 
     try {
       let response = await anthropic.messages.create({
-        model: 'claude-sonnet-4-20250514',
+        model: ANTHROPIC_MODEL,
         max_tokens: 4096,
         system: systemPrompt,
         tools,
@@ -408,7 +438,7 @@ Tool descriptions show which server they belong to in [brackets]. Use the approp
 
         spinner.text = 'Processing results...';
         response = await anthropic.messages.create({
-          model: 'claude-sonnet-4-20250514',
+          model: ANTHROPIC_MODEL,
           max_tokens: 4096,
           system: systemPrompt,
           tools,
