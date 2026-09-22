@@ -77,7 +77,7 @@ const servers: ServerConfig[] = [
 const IDP_URL = process.env.IDP_URL || 'https://idp.xaa.dev';
 const CLIENT_ID = process.env.CLIENT_ID || '';
 const CLIENT_SECRET = process.env.CLIENT_SECRET || '';
-const CALLBACK_PORT = parseInt(process.env.CALLBACK_PORT || '3333', 10);
+const CALLBACK_PORT = parseInt(process.env.CALLBACK_PORT || '3000', 10);
 const REDIRECT_URI = `http://localhost:${CALLBACK_PORT}/callback`;
 
 // =============================================================================

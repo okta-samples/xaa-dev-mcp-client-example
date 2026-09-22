@@ -35,6 +35,7 @@ cp .env.sample .env
 IDP_URL=https://idp.xaa.dev
 CLIENT_ID=your_client_id
 CLIENT_SECRET=your_client_secret
+CALLBACK_PORT=3000
 ANTHROPIC_API_KEY=sk-ant-api03-your-key-here
 ```
 
@@ -43,6 +44,20 @@ ANTHROPIC_API_KEY=sk-ant-api03-your-key-here
 Register at the [XAA Playground](https://xaa.dev) to obtain your client credentials. The playground provides:
 - **Client ID** and **Client Secret** for authenticating with the IDP
 - Pre-configured MCP servers (QRTY MCP Server and Todo0 MCP Server) ready for Cross-App Access
+- **Redirect URIs** the IDP will accept for the login callback
+
+Two values in your app registration have to line up with this sample, and both fail at runtime if they
+don't:
+
+**Redirect URI.** The sample sends `http://localhost:${CALLBACK_PORT}/callback`. The XAA Playground
+registers `http://localhost:3000/callback` when you create an app, which is why `.env.sample` ships
+`CALLBACK_PORT=3000`. If the two disagree, login fails at the IDP with `invalid_redirect_uri`. The match
+is exact — `127.0.0.1` instead of `localhost`, or a trailing slash, will not work.
+
+**Resource Connections.** Each MCP server in your `.env` needs a corresponding Resource Connection in the
+app registration. The sample is configured for two servers (QRTY and Todo0), so add a connection for each
+under your app's **Resource Connections**. Connecting to a server you have no connection for fails with
+`invalid_target - Client does not have a connection to audience: ...`.
 
 ## Run the Example
 
